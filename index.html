@@ -2202,6 +2202,29 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                         <p class="text-xs text-stone-500 mb-4 max-w-xl">يفحص: الدخول المجهول، قراءة المنتجات من السيرفر، صلاحية الكتابة والحذف، وتجهيز اتصال Firebase وحفظ روابط صور Cloudinary.</p>
                         <button onclick="runDiagnostics(this)" class="bg-stone-900 hover:bg-stone-800 text-white px-6 py-2.5 rounded-xl font-bold text-sm shadow">ابدأ الفحص</button>
                     </div>
+                    <div class="bg-white p-6 rounded-2xl border border-stone-200 shadow-sm">
+                        <h4 class="text-base font-black text-stone-900 mb-2 flex items-center gap-2">
+                            <i class="fa-solid fa-key text-blue-700"></i> تغيير كلمة مرور لوحة التحكم
+                        </h4>
+                        <p class="text-xs text-stone-500 mb-4 max-w-xl">غيّر كلمة المرور المستخدمة للدخول إلى لوحة التحكم. في أول مرة تكون كلمة المرور الحالية هي 12345، وبعد التغيير استخدم كلمة المرور الجديدة عند تسجيل الدخول.</p>
+                        <form id="admin-change-password-form" onsubmit="changeAdminPassword(event)" class="space-y-3 max-w-xl">
+                            <div>
+                                <label for="admin-current-password" class="block text-xs font-bold text-stone-700 mb-1">كلمة المرور الحالية:</label>
+                                <input type="password" id="admin-current-password" name="current-password" autocomplete="current-password" required class="w-full px-3.5 py-3 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none" placeholder="أدخل كلمة المرور الحالية">
+                            </div>
+                            <div>
+                                <label for="admin-new-password" class="block text-xs font-bold text-stone-700 mb-1">كلمة المرور الجديدة:</label>
+                                <input type="password" id="admin-new-password" name="new-password" autocomplete="new-password" inputmode="numeric" pattern="[0-9]{5}" minlength="5" maxlength="5" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,5)" required class="w-full px-3.5 py-3 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none" placeholder="أدخل 5 أرقام جديدة">
+                            </div>
+                            <div>
+                                <label for="admin-confirm-password" class="block text-xs font-bold text-stone-700 mb-1">تأكيد كلمة المرور الجديدة:</label>
+                                <input type="password" id="admin-confirm-password" name="confirm-password" autocomplete="new-password" inputmode="numeric" pattern="[0-9]{5}" minlength="5" maxlength="5" oninput="this.value=this.value.replace(/[^0-9]/g,'').slice(0,5)" required class="w-full px-3.5 py-3 bg-stone-50 border border-stone-200 rounded-xl text-sm focus:ring-2 focus:ring-blue-600 focus:outline-none" placeholder="أعد كتابة كلمة المرور الجديدة">
+                            </div>
+                            <button id="admin-change-password-btn" type="submit" class="bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-bold text-sm shadow">
+                                <i class="fa-solid fa-lock mr-1"></i> حفظ كلمة المرور الجديدة
+                            </button>
+                        </form>
+                    </div>
                 </div>
             </div>
         </div>
@@ -3273,24 +3296,155 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         function openAdminLoginModal() { $('admin-login-modal').classList.remove('hidden'); syncScrollLock(); }
         function closeAdminLoginModal() { $('admin-login-modal').classList.add('hidden'); syncScrollLock(); }
  
-        // تنبيه أمني: كلمة المرور أدناه تُفحص داخل المتصفح ويمكن استخراجها من مصدر الصفحة.
-        // هذا ليس نظام مصادقة آمناً للإنتاج؛ انقل صلاحيات الإدارة إلى Firebase Authentication
-        // مع Custom Claims وقواعد Firestore تمنع الكتابة إلا للمشرفين قبل نشر الموقع.
-        function handleAdminLogin(e) {
+        // كلمة المرور الافتراضية لأول استخدام. بعد تغييرها يُحفظ تجزؤ مملّح محلياً في المتصفح.
+        // ملاحظة: هذا يحسن إدارة كلمة المرور محلياً لكنه لا يحوّل الواجهة إلى مصادقة خادمية آمنة.
+        const ADMIN_PASSWORD_STORAGE_KEY = `razan_rose_admin_password_v1_${firebaseConfig.projectId}`;
+        const ADMIN_PASSWORD_DEFAULT = '12345';
+        const ADMIN_PASSWORD_ITERATIONS = 160000;
+
+        function bytesToBase64(bytes) {
+            let binary = '';
+            bytes.forEach((byte) => { binary += String.fromCharCode(byte); });
+            return btoa(binary);
+        }
+
+        function base64ToBytes(value) {
+            return Uint8Array.from(atob(value), (char) => char.charCodeAt(0));
+        }
+
+        async function createAdminPasswordRecord(password) {
+            if (!window.crypto || !window.crypto.subtle || !window.crypto.getRandomValues) {
+                throw new Error('يلزم فتح الموقع عبر HTTPS حتى يمكن تشفير كلمة المرور وحفظها.');
+            }
+            const salt = new Uint8Array(16);
+            window.crypto.getRandomValues(salt);
+            const material = await window.crypto.subtle.importKey(
+                'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
+            );
+            const derived = await window.crypto.subtle.deriveBits({
+                name: 'PBKDF2', hash: 'SHA-256', salt, iterations: ADMIN_PASSWORD_ITERATIONS
+            }, material, 256);
+            return {
+                version: 1,
+                algorithm: 'PBKDF2-SHA-256',
+                iterations: ADMIN_PASSWORD_ITERATIONS,
+                salt: bytesToBase64(salt),
+                hash: bytesToBase64(new Uint8Array(derived))
+            };
+        }
+
+        async function verifyAdminPassword(password) {
+            let savedRecord;
+            try { savedRecord = localStorage.getItem(ADMIN_PASSWORD_STORAGE_KEY); }
+            catch (_) { throw new Error('تعذر الوصول إلى التخزين المحلي للمتصفح.'); }
+
+            // إذا لم تُغيّر كلمة المرور بعد، تبقى الكلمة الافتراضية القديمة فعالة.
+            if (!savedRecord) return password === ADMIN_PASSWORD_DEFAULT;
+
+            let record;
+            try { record = JSON.parse(savedRecord); }
+            catch (_) { throw new Error('بيانات كلمة المرور المحفوظة تالفة. امسح بيانات الموقع للعودة إلى كلمة المرور الافتراضية.'); }
+            if (!record || record.algorithm !== 'PBKDF2-SHA-256' || !record.salt || !record.hash) {
+                throw new Error('صيغة كلمة المرور المحفوظة غير صالحة.');
+            }
+            if (!window.crypto || !window.crypto.subtle) {
+                throw new Error('تعذر التحقق من كلمة المرور. افتح الموقع عبر HTTPS ثم أعد المحاولة.');
+            }
+
+            const material = await window.crypto.subtle.importKey(
+                'raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']
+            );
+            const derived = await window.crypto.subtle.deriveBits({
+                name: 'PBKDF2', hash: 'SHA-256', salt: base64ToBytes(record.salt),
+                iterations: Number(record.iterations) || ADMIN_PASSWORD_ITERATIONS
+            }, material, 256);
+            const actual = new Uint8Array(derived);
+            const expected = base64ToBytes(record.hash);
+            if (actual.length !== expected.length) return false;
+            let diff = 0;
+            for (let i = 0; i < actual.length; i++) diff |= actual[i] ^ expected[i];
+            return diff === 0;
+        }
+
+        async function handleAdminLogin(e) {
             e.preventDefault();
             const input = $('admin-password-input');
-            if (input.value === '12345') {
-                input.value = '';
-                closeAdminLoginModal();
-                adminOpen = true;
-                $('admin-dashboard-modal').classList.remove('hidden');
-                switchAdminTab('products');
-                syncScrollLock();
-                renderAdminTables();
-                loadAllProducts();
-                showDbStatusIfProblem();
-            } else {
-                showCustomAlert('خطأ', 'كلمة المرور غير صحيحة.', true);
+            const submitButton = input.form ? input.form.querySelector('button[type="submit"]') : null;
+            if (submitButton) { submitButton.disabled = true; submitButton.textContent = 'جارٍ التحقق...'; }
+            try {
+                const validPassword = await verifyAdminPassword(input.value);
+                if (validPassword) {
+                    input.value = '';
+                    closeAdminLoginModal();
+                    adminOpen = true;
+                    $('admin-dashboard-modal').classList.remove('hidden');
+                    switchAdminTab('products');
+                    syncScrollLock();
+                    renderAdminTables();
+                    loadAllProducts();
+                    showDbStatusIfProblem();
+                } else {
+                    showCustomAlert('خطأ', 'كلمة المرور غير صحيحة.', true);
+                }
+            } catch (err) {
+                console.error('Admin password verification failed:', err);
+                showCustomAlert('تعذر التحقق', err.message || 'حدث خطأ أثناء التحقق من كلمة المرور.', true);
+            } finally {
+                if (submitButton) { submitButton.disabled = false; submitButton.textContent = 'تسجيل الدخول'; }
+            }
+        }
+
+        async function changeAdminPassword(e) {
+            e.preventDefault();
+            if (!adminOpen) {
+                showCustomAlert('تنبيه', 'يجب فتح لوحة التحكم أولاً.', true);
+                return;
+            }
+
+            const currentInput = $('admin-current-password');
+            const newInput = $('admin-new-password');
+            const confirmInput = $('admin-confirm-password');
+            const button = $('admin-change-password-btn');
+            const currentPassword = currentInput.value;
+            const newPassword = newInput.value;
+
+            if (!/^[0-9]{5}$/.test(newPassword)) {
+                showCustomAlert('كلمة المرور غير صالحة', 'يجب أن تتكون كلمة المرور الجديدة من 5 أرقام بالضبط.', true);
+                newInput.focus();
+                return;
+            }
+            if (newPassword !== confirmInput.value) {
+                showCustomAlert('عدم تطابق', 'تأكيد كلمة المرور الجديدة غير مطابق.', true);
+                confirmInput.focus();
+                return;
+            }
+            if (newPassword === currentPassword) {
+                showCustomAlert('تنبيه', 'اختر كلمة مرور جديدة مختلفة عن الحالية.', true);
+                newInput.focus();
+                return;
+            }
+
+            button.disabled = true;
+            button.textContent = 'جارٍ حفظ كلمة المرور...';
+            try {
+                const validCurrentPassword = await verifyAdminPassword(currentPassword);
+                if (!validCurrentPassword) {
+                    showCustomAlert('كلمة المرور غير صحيحة', 'كلمة المرور الحالية التي أدخلتها غير صحيحة.', true);
+                    currentInput.focus();
+                    return;
+                }
+                const record = await createAdminPasswordRecord(newPassword);
+                try { localStorage.setItem(ADMIN_PASSWORD_STORAGE_KEY, JSON.stringify(record)); }
+                catch (_) { throw new Error('تعذر حفظ كلمة المرور في المتصفح. تحقق من إعدادات الخصوصية أو مساحة التخزين.'); }
+
+                $('admin-change-password-form').reset();
+                showCustomAlert('تم تغيير كلمة المرور', 'تم حفظ كلمة المرور الجديدة بنجاح. استخدمها في تسجيل الدخول القادم من هذا المتصفح.', false);
+            } catch (err) {
+                console.error('Admin password update failed:', err);
+                showCustomAlert('تعذر تغيير كلمة المرور', err.message || 'حدث خطأ أثناء حفظ كلمة المرور.', true);
+            } finally {
+                button.disabled = false;
+                button.innerHTML = '<i class="fa-solid fa-lock mr-1"></i> حفظ كلمة المرور الجديدة';
             }
         }
         function closeAdminDashboard() {
