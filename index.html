@@ -4544,6 +4544,36 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         const PRODUCT_IDB_NAME = 'razan-rose-offline-products';
         const PRODUCT_IDB_STORE = 'feeds';
         let productIdbPromise = null;
+        // يحتفظ بلقطات الصفحات المحفوظة حتى نستعيد مؤشرات Pagination ولا نعيد قراءة الصفحات القديمة.
+        const restoredFeedSnapshots = new Map();
+        function applyRestoredFeedSnapshot(data) {
+            if (!data || !Array.isArray(data.products)) return;
+            const key = data.key || keyOf(data.cat || 'الكل', data.sub || 'الكل');
+            const ids = data.products.map((p) => p && p.id).filter(Boolean);
+            const existing = restoredFeedSnapshots.get(key);
+            const mergedIds = existing ? [...existing.ids] : [];
+            ids.forEach((id) => { if (!mergedIds.includes(id)) mergedIds.push(id); });
+            restoredFeedSnapshots.set(key, {
+                cat: data.cat || 'الكل', sub: data.sub || 'الكل', ids: mergedIds,
+                lastVal: data.lastVal ?? (data.products.length ? data.products[data.products.length - 1].createdAt : null),
+                lastId: data.lastId ?? (data.products.length ? data.products[data.products.length - 1].id : null),
+                done: !!data.done, savedAt: Math.max(existing?.savedAt || 0, data.savedAt || 0)
+            });
+        }
+        function hydrateRestoredFeeds() {
+            restoredFeedSnapshots.forEach((snap, key) => {
+                const f = feedFor(snap.cat, snap.sub);
+                // لا نستبدل بيانات جلسة حالية أوسع من اللقطة المحفوظة.
+                const merged = [...f.ids];
+                snap.ids.forEach((id) => { if (!merged.includes(id)) merged.push(id); });
+                f.ids = merged;
+                if (!f.lastVal || (snap.lastVal && snap.savedAt >= (f.savedAt || 0))) {
+                    f.lastVal = snap.lastVal; f.lastId = snap.lastId;
+                }
+                f.done = snap.done;
+                f.savedAt = snap.savedAt;
+            });
+        }
         function productCacheUrl(key) {
             return new URL('/__razan_products_cache__/' + encodeURIComponent(key) + '.json', location.origin).href;
         }
@@ -4564,7 +4594,8 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         async function saveFeedToOfflineCache(f) {
             const key = keyOf(f.cat, f.sub);
             const rows = f.ids.map((id) => productById.get(id)).filter(Boolean);
-            const payload = { key, cat: f.cat, sub: f.sub, products: rows, lastVal: f.lastVal, lastId: f.lastId, done: f.done, savedAt: Date.now() };
+            const savedAt = Date.now();
+            const payload = { key, cat: f.cat, sub: f.sub, products: rows, lastVal: f.lastVal, lastId: f.lastId, done: f.done, savedAt };
             let saved = false;
             try {
                 if ('caches' in window && window.isSecureContext) {
@@ -4584,6 +4615,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 });
                 saved = true;
             } catch (e) { console.warn('IndexedDB product save failed:', e); }
+            if (saved) f.savedAt = savedAt;
             return saved;
         }
         async function restoreOfflineProductCache() {
@@ -4598,6 +4630,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                         const response = await store.match(request);
                         if (!response) continue;
                         const data = await response.json();
+                        applyRestoredFeedSnapshot(data);
                         (Array.isArray(data.products) ? data.products : []).forEach((product) => {
                             if (product && product.id) restored.set(product.id, product);
                         });
@@ -4613,10 +4646,14 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                     request.onsuccess = () => resolve(request.result || []);
                     request.onerror = () => reject(request.error || new Error('IndexedDB read failed'));
                 });
-                rows.forEach((feed) => (Array.isArray(feed.products) ? feed.products : []).forEach((product) => {
-                    if (product && product.id) restored.set(product.id, product);
-                }));
+                rows.forEach((feed) => {
+                    applyRestoredFeedSnapshot(feed);
+                    (Array.isArray(feed.products) ? feed.products : []).forEach((product) => {
+                        if (product && product.id) restored.set(product.id, product);
+                    });
+                });
             } catch (e) { console.warn('IndexedDB product restore failed:', e); }
+            hydrateRestoredFeeds();
             return [...restored.values()];
         }
 
@@ -4742,7 +4779,9 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 rebuildIndex();
             }
             if (productById.size) { products = [...productById.values()]; rebuildIndex(); }
-            if (!fresh) await fetchNextPage(f, { reset: true });
+            // إذا كانت الصفحة الأولى أو دفعاتها محفوظة محلياً، نستخدم مؤشرها ونطلب فقط الدفعة التالية عند الحاجة.
+            // لا نعيد reset للصفحة الأولى في كل زيارة، لأن ذلك يستهلك قراءات بلا فائدة.
+            if (!f.ids.length && !f.done && !inLocalMode()) await fetchNextPage(f);
             const wasLoading = loading;
             markReady('products');
             if (!wasLoading) renderProducts();
