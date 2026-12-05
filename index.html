@@ -1,6 +1,7 @@
-<!-- فهارس Firestore المطلوبة:
-products: category ASC + createdAt DESC
-products: category ASC + subcategory ASC + createdAt DESC
+<!-- فهارس Firestore المطلوبة (مع ترتيب ثابت عند تساوي createdAt):
+products: category ASC + createdAt DESC + __name__ DESC
+products: category ASC + subcategory ASC + createdAt DESC + __name__ DESC
+products: subcategory ASC + createdAt DESC + __name__ DESC (عند عرض قسم فرعي دون تحديد قسم رئيسي)
 -->
 ِ<!DOCTYPE html>
 <html lang="ar" dir="rtl">
@@ -3868,6 +3869,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             let msg = 'تعذر الحفظ على السيرفر.';
             if (code.includes('permission-denied')) msg = 'قاعدة البيانات رفضت الحفظ (permission-denied). راجعي قواعد Firestore (Rules) وتفعيل الدخول المجهول Anonymous، أو استخدمي زر "فحص الاتصال" بإعدادات المتجر.';
             else if (code.includes('unavailable') || code.includes('network')) msg += ' تأكدي من الاتصال بالإنترنت.';
+            else if (code.includes('invalid-argument')) msg = 'بيانات المنتج المرسلة غير مقبولة من Firestore. راجعي أنواع الحقول وقيمها. تفاصيل Firebase: ' + String((err && err.message) || code);
             else if (code) msg += ` (${code})`;
             showCustomAlert('خطأ', msg, true);
         }
@@ -3907,12 +3909,37 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                     const snap = await withTimeout(fb.getDocsFromServer(fb.query(fb.collection(db, 'products'), fb.limit(1))), 12000);
                     lines.push('✅ قراءة المنتجات من السيرفر شغالة (فحص بقراءة واحدة)');
                 } catch (e) { lines.push(`❌ قراءة المنتجات من السيرفر فشلت: ${e.code || e.message}`); }
+                // فحص الكتابة بمستند تجريبي يطابق بنية المنتج الحقيقية؛
+                // كتابة { ping } فقط قد ترفضها قواعد Firestore التي تتحقق من حقول المنتج.
+                const healthRef = fb.doc(db, 'products', '__healthcheck__');
+                let healthWriteSucceeded = false;
                 try {
-                    const ref = fb.doc(db, 'products', '__healthcheck__');
-                    await withTimeout(fb.setDoc(ref, { ping: Date.now() }), 12000);
-                    await withTimeout(fb.deleteDoc(ref), 12000);
-                    lines.push('✅ الكتابة والحذف بمجموعة المنتجات مسموحة');
-                } catch (e) { lines.push(`❌ الكتابة بمجموعة المنتجات مرفوضة: ${e.code || e.message}`); }
+                    await withTimeout(fb.setDoc(healthRef, {
+                        name: '__healthcheck__',
+                        category: '__healthcheck__',
+                        subcategory: '',
+                        price: 0,
+                        stock: null,
+                        image: '',
+                        images: [],
+                        description: 'Temporary Firebase connection test',
+                        createdAt: Date.now(),
+                        __healthcheck: true
+                    }), 12000);
+                    healthWriteSucceeded = true;
+                    lines.push('✅ الكتابة بمجموعة المنتجات مسموحة');
+                } catch (e) {
+                    lines.push(`❌ الكتابة بمجموعة المنتجات مرفوضة: ${e.code || e.message}`);
+                } finally {
+                    if (healthWriteSucceeded) {
+                        try {
+                            await withTimeout(fb.deleteDoc(healthRef), 12000);
+                            lines.push('✅ حذف المستند التجريبي تم بنجاح');
+                        } catch (e) {
+                            lines.push(`⚠️ تمت الكتابة لكن تعذر حذف المستند التجريبي: ${e.code || e.message}`);
+                        }
+                    }
+                }
             }
             if (btn) { btn.disabled = false; btn.textContent = 'ابدأ الفحص'; }
             showCustomAlert('نتيجة فحص قاعدة البيانات', '', lines.some((l) => l.startsWith('❌')), { steps: lines });
@@ -3970,17 +3997,46 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 return;
             }
 
-            const stockRaw = $('p-stock').value.trim();
-            const imgs = productImages.filter(Boolean);
+            // تجهيز بيانات المنتج بأنواع صريحة ومتوافقة مع Firestore، ومنع إرسال undefined/NaN.
+            const name = String($('p-name').value || '').trim();
+            const stockRaw = String($('p-stock').value || '').trim();
+            const priceRaw = String($('p-price').value || '').replace(/,/g, '').trim();
+            const price = priceRaw === '' ? 0 : Number(priceRaw);
+            const imgs = (Array.isArray(productImages) ? productImages : [])
+                .filter((url) => typeof url === 'string' && url.trim())
+                .map((url) => url.trim())
+                .slice(0, MAX_IMAGES);
+
+            if (!name) {
+                showCustomAlert('اكتب اسم المنتج', 'يجب كتابة اسم المنتج قبل الحفظ.', true);
+                $('p-name').focus();
+                if (btn) btn.disabled = false;
+                return;
+            }
+            if (!Number.isFinite(price) || price < 0) {
+                showCustomAlert('السعر غير صحيح', 'أدخل سعراً رقمياً صحيحاً موجباً أو صفراً.', true);
+                $('p-price').focus();
+                if (btn) btn.disabled = false;
+                return;
+            }
+            const stockValue = stockRaw === '' ? null : Number(stockRaw);
+            if (stockValue !== null && (!Number.isInteger(stockValue) || stockValue < 0)) {
+                showCustomAlert('الكمية غير صحيحة', 'أدخل كمية صحيحة من الأرقام الصحيحة أو اترك الحقل فارغاً.', true);
+                $('p-stock').focus();
+                if (btn) btn.disabled = false;
+                return;
+            }
+
+            // هذه هي الحقول المعتمدة للمنتج؛ جميع القيم لها أنواع ثابتة ولا توجد قيم undefined.
             const data = {
-                name: $('p-name').value,
-                category,
-                subcategory,
-                price: Number(($('p-price').value || '').replace(/,/g, '')) || 0,
-                stock: stockRaw === '' ? null : Math.max(0, parseInt(stockRaw, 10) || 0),
-                image: imgs[0] || '',
-                images: imgs.slice(0, MAX_IMAGES),
-                description,
+                name: name,
+                category: String(category),
+                subcategory: String(subcategory || ''),
+                price: price,
+                stock: stockValue,
+                image: imgs.length ? imgs[0] : '',
+                images: imgs,
+                description: String(description)
             };
             if (!id) data.createdAt = Date.now();
  
@@ -4373,14 +4429,27 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                         console.warn('Auth persistence unavailable; continuing with current session:', persistenceErr);
                     }
 
-                    // كاش بالذاكرة فقط (بدون تخزين دائم). إذا فشل نستخدم Firestore العادي.
+                    // تفعيل Offline Persistence: يخزن Firestore البيانات محلياً في IndexedDB
+                    // ويتيح قراءتها عند انقطاع الإنترنت، كما يقلل طلبات الشبكة عند توفر البيانات بالكاش.
+                    // دعم عدة تبويبات يمنع تعارض تشغيل المتجر في أكثر من نافذة.
                     try {
                         db = fsM.initializeFirestore(app, {
-                            localCache: fsM.memoryLocalCache()   // بدون كاش دائم على الجهاز
+                            localCache: fsM.persistentLocalCache({
+                                tabManager: fsM.persistentMultipleTabManager()
+                            })
                         });
-                    } catch (cacheErr) {
-                        console.warn('Persistent Firestore cache unavailable; using normal Firestore:', cacheErr);
-                        db = fsM.getFirestore(app);
+                        console.info('Firestore persistent offline cache enabled (IndexedDB).');
+                    } catch (persistentCacheErr) {
+                        console.warn('Firestore persistent cache unavailable; falling back to memory cache:', persistentCacheErr);
+                        // بعض المتصفحات أو أوضاع التصفح الخاص قد تمنع IndexedDB؛ لا نوقف المتجر.
+                        try {
+                            db = fsM.initializeFirestore(app, {
+                                localCache: fsM.memoryLocalCache()
+                            });
+                        } catch (memoryCacheErr) {
+                            console.warn('Firestore memory cache initialization failed; using default Firestore:', memoryCacheErr);
+                            db = fsM.getFirestore(app);
+                        }
                     }
 
                     // Storage اختياري عند بدء التشغيل: إذا فشل تحميل الموديول، لا نمنع Firestore من العمل.
@@ -4437,15 +4506,15 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 return await withTimeout(fb.getDocsFromServer(q), 15000);
             }
         }
-        function keyOf(cat, sub) { return cat === 'الكل' ? '*' : cat + '|' + (sub === 'الكل' ? '' : sub); }
+        function keyOf(cat, sub) { return (cat || 'الكل') + '|' + (sub || 'الكل'); }
         function feedFor(cat = currentSelectedCategory, sub = currentSubcategory) {
             const k = keyOf(cat, sub);
             let f = feeds.get(k);
-            if (!f) { f = { cat, sub, ids: [], lastVal: null, done: false, busy: false, failed: false }; feeds.set(k, f); }
+            if (!f) { f = { cat, sub, ids: [], lastVal: null, lastId: null, done: false, busy: false, failed: false }; feeds.set(k, f); }
             return f;
         }
         function matchesFeed(p, f) {
-            return f.cat === 'الكل' || (p.category === f.cat && (f.sub === 'الكل' || p.subcategory === f.sub));
+            return (f.cat === 'الكل' || p.category === f.cat) && (f.sub === 'الكل' || p.subcategory === f.sub);
         }
         function inLocalMode() { return !db || !fb || isOfflineMode; }
         function currentFeedList() {
@@ -4472,12 +4541,19 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             try {
                 const first = reset || f.lastVal == null;
                 const parts = [];
-                if (f.cat !== 'الكل') {
-                    parts.push(fb.where('category', '==', f.cat));
-                    if (f.sub !== 'الكل') parts.push(fb.where('subcategory', '==', f.sub));
-                }
+                // طبّق فلتر القسم والقسم الفرعي كلٌّ على حدة، حتى يعمل الفرعي
+                // أيضاً إذا كان القسم الرئيسي مضبوطاً على "الكل".
+                if (f.cat !== 'الكل') parts.push(fb.where('category', '==', f.cat));
+                if (f.sub !== 'الكل') parts.push(fb.where('subcategory', '==', f.sub));
+
+                // ترتيب ثانوي بمعرّف المستند يمنع فقدان/تكرار المنتجات
+                // عندما تتساوى قيمة createdAt بين عدة منتجات.
                 parts.push(fb.orderBy('createdAt', 'desc'));
-                if (!reset && f.lastVal != null) parts.push(fb.startAfter(f.lastVal));
+                parts.push(fb.orderBy(fb.documentId(), 'desc'));
+                if (!reset && f.lastVal != null && f.lastId != null) {
+                    parts.push(fb.startAfter(f.lastVal, f.lastId));
+                }
+                // لا تجلب أكثر من 8 مستندات في أي طلب.
                 parts.push(fb.limit(PAGE_SIZE));
                 const snap = await readDocs(fb.query(fb.collection(db, 'products'), ...parts));
                 const got = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -4485,6 +4561,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 const ids = got.map((p) => p.id);
                 if (reset) f.ids = ids; else ids.forEach((id) => { if (!f.ids.includes(id)) f.ids.push(id); });
                 f.lastVal = got.length ? got[got.length - 1].createdAt : (reset ? null : f.lastVal);
+                f.lastId = got.length ? got[got.length - 1].id : (reset ? null : f.lastId);
                 f.done = got.length < PAGE_SIZE;
                 loadFails = 0;
                 products = [...productById.values()];
@@ -4565,6 +4642,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 cached.forEach((p) => productById.set(p.id, p));
                 f.ids = cached.map((p) => p.id);
                 f.lastVal = cached[cached.length - 1].createdAt;
+                f.lastId = cached[cached.length - 1].id;
                 f.done = cached.length < PAGE_SIZE;
                 products = [...productById.values()];
                 rebuildIndex();
@@ -4582,7 +4660,8 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             if (!newest) return;
             try {
                 const snap = await readDocs(fb.query(fb.collection(db, 'products'),
-                    fb.where('createdAt', '>', newest), fb.orderBy('createdAt', 'desc'), fb.limit(PAGE_SIZE)));
+                    fb.where('createdAt', '>', newest), fb.orderBy('createdAt', 'desc'),
+                    fb.orderBy(fb.documentId(), 'desc'), fb.limit(PAGE_SIZE)));
                 snap.docs.map((d) => ({ id: d.id, ...d.data() })).reverse().forEach((p) => afterProductSaved(p));
                 persist('productsTs', Date.now());
                 if (snap.docs.length) renderProducts();
