@@ -2641,18 +2641,27 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             const fd = feedFor();
             noProducts.classList.toggle('hidden', filtered.length > 0 || fd.busy || fd.retrying || (!inLocalMode() && !fd.done && !fd.failed));
             const limit = ('IntersectionObserver' in window ? visibleCount : filtered.length);
-            const htmls = filtered.slice(0, limit).map((p, i) => productCard(p, i));
-            const prev = renderedHtml;
-            const isPrefix = prev.length > 0 && prev.length <= htmls.length && prev.every((h, i) => h === htmls[i]);
+            const visibleProducts = filtered.slice(0, limit);
+            const htmls = visibleProducts.map((p, i) => productCard(p, i));
+            // نعتمد على معرّفات المنتجات لا على مقارنة HTML؛ لأن تغيّر السعر/المخزون
+            // لا ينبغي أن يؤدي إلى إعادة بناء الشبكة واختفاء البطاقات السابقة أثناء التمرير.
+            const existingCards = Array.from(grid.querySelectorAll('[data-product-open]'));
+            const existingIds = existingCards.map((el) => el.getAttribute('data-product-open'));
+            const nextIds = visibleProducts.map((p) => String(p.id));
+            const samePrefix = existingIds.length > 0 && existingIds.length <= nextIds.length &&
+                existingIds.every((id, i) => id === nextIds[i]);
             removeMoreSkeleton();
-            if (isPrefix) {
-                // نضيف المنتجات الجديدة فقط بدون إعادة بناء الشبكة (حتى ما تنقطع الحركة ويصير ظهور مفاجئ)
-                if (htmls.length > prev.length) grid.insertAdjacentHTML('beforeend', htmls.slice(prev.length).join(''));
+            if (samePrefix) {
+                // أبقِ البطاقات الموجودة كما هي وأضف الدفعة الجديدة فقط في نهاية الشبكة.
+                if (htmls.length > existingIds.length) {
+                    grid.insertAdjacentHTML('beforeend', htmls.slice(existingIds.length).join(''));
+                }
             } else {
+                // إعادة البناء مسموحة فقط عند تغيير الفلتر/الترتيب أو اختلاف تسلسل المعرّفات.
                 grid.innerHTML = htmls.join('');
             }
             renderedHtml = htmls;
-            animateNew(grid, prev.length === 0);
+            animateNew(grid, existingIds.length === 0 || !samePrefix);
             markLoadedImages(grid);
             watchSentinel();
             updateLoadMore();
@@ -4529,6 +4538,88 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             const f = feedFor();
             return !f.done && !f.busy && !f.failed;
         }
+        // تخزين دفعات المنتجات داخل ملف HTML باستخدام Cache Storage مع بديل IndexedDB.
+        // لا يحتاج هذا الأسلوب إلى ملف Service Worker منفصل لحفظ واستعادة دفعات المنتجات.
+        const PRODUCT_CACHE_NAME = 'razan-rose-products-v2';
+        const PRODUCT_IDB_NAME = 'razan-rose-offline-products';
+        const PRODUCT_IDB_STORE = 'feeds';
+        let productIdbPromise = null;
+        function productCacheUrl(key) {
+            return new URL('/__razan_products_cache__/' + encodeURIComponent(key) + '.json', location.origin).href;
+        }
+        function openProductCacheDb() {
+            if (!('indexedDB' in window)) return Promise.reject(new Error('IndexedDB unavailable'));
+            if (!productIdbPromise) productIdbPromise = new Promise((resolve, reject) => {
+                const request = indexedDB.open(PRODUCT_IDB_NAME, 1);
+                request.onupgradeneeded = () => {
+                    const database = request.result;
+                    if (!database.objectStoreNames.contains(PRODUCT_IDB_STORE)) database.createObjectStore(PRODUCT_IDB_STORE, { keyPath: 'key' });
+                };
+                request.onsuccess = () => resolve(request.result);
+                request.onerror = () => reject(request.error || new Error('IndexedDB open failed'));
+                request.onblocked = () => reject(new Error('IndexedDB open blocked'));
+            });
+            return productIdbPromise;
+        }
+        async function saveFeedToOfflineCache(f) {
+            const key = keyOf(f.cat, f.sub);
+            const rows = f.ids.map((id) => productById.get(id)).filter(Boolean);
+            const payload = { key, cat: f.cat, sub: f.sub, products: rows, lastVal: f.lastVal, lastId: f.lastId, done: f.done, savedAt: Date.now() };
+            let saved = false;
+            try {
+                if ('caches' in window && window.isSecureContext) {
+                    const cacheStore = await caches.open(PRODUCT_CACHE_NAME);
+                    await cacheStore.put(productCacheUrl(key), new Response(JSON.stringify(payload), { headers: { 'Content-Type': 'application/json; charset=utf-8' } }));
+                    saved = true;
+                }
+            } catch (e) { console.warn('Cache Storage product save failed:', e); }
+            try {
+                const database = await openProductCacheDb();
+                await new Promise((resolve, reject) => {
+                    const tx = database.transaction(PRODUCT_IDB_STORE, 'readwrite');
+                    tx.objectStore(PRODUCT_IDB_STORE).put(payload);
+                    tx.oncomplete = resolve;
+                    tx.onerror = () => reject(tx.error || new Error('IndexedDB write failed'));
+                    tx.onabort = () => reject(tx.error || new Error('IndexedDB write aborted'));
+                });
+                saved = true;
+            } catch (e) { console.warn('IndexedDB product save failed:', e); }
+            return saved;
+        }
+        async function restoreOfflineProductCache() {
+            const restored = new Map();
+            // اقرأ من Cache Storage أولاً.
+            try {
+                if ('caches' in window && window.isSecureContext) {
+                    const store = await caches.open(PRODUCT_CACHE_NAME);
+                    const requests = await store.keys();
+                    for (const request of requests) {
+                        if (!request.url.includes('/__razan_products_cache__/')) continue;
+                        const response = await store.match(request);
+                        if (!response) continue;
+                        const data = await response.json();
+                        (Array.isArray(data.products) ? data.products : []).forEach((product) => {
+                            if (product && product.id) restored.set(product.id, product);
+                        });
+                    }
+                }
+            } catch (e) { console.warn('Cache Storage product restore failed:', e); }
+            // ثم ادمج بيانات IndexedDB، وهو بديل يعمل حتى دون Cache Storage.
+            try {
+                const database = await openProductCacheDb();
+                const rows = await new Promise((resolve, reject) => {
+                    const tx = database.transaction(PRODUCT_IDB_STORE, 'readonly');
+                    const request = tx.objectStore(PRODUCT_IDB_STORE).getAll();
+                    request.onsuccess = () => resolve(request.result || []);
+                    request.onerror = () => reject(request.error || new Error('IndexedDB read failed'));
+                });
+                rows.forEach((feed) => (Array.isArray(feed.products) ? feed.products : []).forEach((product) => {
+                    if (product && product.id) restored.set(product.id, product);
+                }));
+            } catch (e) { console.warn('IndexedDB product restore failed:', e); }
+            return [...restored.values()];
+        }
+
         function persistFirstPage(touch) {
             const f = feedFor('الكل', 'الكل');
             persist('products', f.ids.slice(0, PAGE_SIZE).map((id) => productById.get(id)).filter(Boolean));
@@ -4567,6 +4658,8 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 products = [...productById.values()];
                 rebuildIndex();
                 if (f.cat === 'الكل') persistFirstPage(first);
+                // احفظ كل دفعة بعد دمجها، وليس الصفحة الأولى فقط.
+                await saveFeedToOfflineCache(f);
             } catch (e) {
                 lastDbError = e; f.failed = true;
                 console.error('Products page load failed:', e);
@@ -4636,8 +4729,9 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         async function startFirstPage() {
             const f = feedFor('الكل', 'الكل');
             const cached = (Array.isArray(cache.products) ? cache.products : []).filter((p) => p && p.createdAt);
+            const offlineCached = await restoreOfflineProductCache();
+            offlineCached.forEach((p) => { if (p && p.id) productById.set(p.id, p); });
             const fresh = cached.length && (Date.now() - (cache.productsTs || 0)) < FIRST_PAGE_TTL;
-            productById.clear();
             if (cached.length) {
                 cached.forEach((p) => productById.set(p.id, p));
                 f.ids = cached.map((p) => p.id);
@@ -4647,6 +4741,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 products = [...productById.values()];
                 rebuildIndex();
             }
+            if (productById.size) { products = [...productById.values()]; rebuildIndex(); }
             if (!fresh) await fetchNextPage(f, { reset: true });
             const wasLoading = loading;
             markReady('products');
@@ -4906,6 +5001,16 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             }
         }catch(e){}
     })();
+    </script>
+
+    <script>
+    // Service Worker: caches the storefront shell and receives dynamically cached product batches.
+    if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('./razan-rose-sw.js').catch((err) =>
+                console.warn('Service Worker registration failed:', err));
+        }, { once: true });
+    }
     </script>
 </body>
 </html>
