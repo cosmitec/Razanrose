@@ -1626,10 +1626,11 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         <div class="header-search-strip py-3 px-4">
             <div class="max-w-3xl mx-auto relative">
                 <i class="fa-solid fa-magnifying-glass absolute right-4 top-1/2 -translate-y-1/2 text-blue-600 text-lg"></i>
-                <input type="text" id="main-search-input" oninput="handleSearch(this.value)" placeholder="ابحثي عن منتج للعناية، مكياج، أو علامة تجارية..." class="w-full pl-4 pr-12 py-3 bg-white border border-blue-200 rounded-2xl shadow-inner focus:outline-none focus:ring-2 focus:ring-blue-600 font-medium text-stone-800 placeholder-stone-400 transition-all duration-200">
+                <input type="text" id="main-search-input" oninput="handleSearch(this.value)" onfocus="renderSuggest()" onblur="setTimeout(closeSuggest,180)" onkeydown="onSearchKey(event)" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" placeholder="ابحثي عن منتج للعناية، مكياج، أو علامة تجارية..." class="w-full pl-4 pr-12 py-3 bg-white border border-blue-200 rounded-2xl shadow-inner focus:outline-none focus:ring-2 focus:ring-blue-600 font-medium text-stone-800 placeholder-stone-400 transition-all duration-200">
                 <button onclick="clearSearch()" id="clear-search-btn" class="hidden absolute left-4 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600 transition-all duration-200 active:scale-95">
                     <i class="fa-solid fa-circle-xmark text-lg"></i>
                 </button>
+                <div id="search-suggest" class="hidden absolute right-0 left-0 top-full mt-2 bg-white border border-blue-100 rounded-2xl shadow-xl overflow-hidden z-50 text-right" role="listbox"></div>
             </div>
         </div>
     </header>
@@ -1770,6 +1771,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
 
             </div>
  
+            <div id="search-meta" class="hidden mb-3 text-sm font-bold text-stone-700"></div>
             <div id="products-grid"></div>
  
             <div id="products-sentinel" class="h-1"></div>
@@ -1790,6 +1792,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 </div>
                 <h3 class="text-base font-bold text-stone-800">لا توجد منتجات مطابقة لبحثك</h3>
                 <p class="text-stone-500 text-xs mt-1">جربي البحث بكلمات أخرى أو تصفح قسم آخر.</p>
+                <div id="search-dym" class="hidden mt-3 text-sm text-stone-600">هل تقصدين: <button type="button" id="search-dym-btn" onclick="applyDym()" class="font-black text-blue-700 underline"></button> ؟</div>
                 <button onclick="clearSearch()" class="mt-4 px-4 py-2 bg-blue-600 text-white rounded-xl font-bold text-xs hover:bg-blue-700 transition-all duration-200 active:scale-95">إلغاء البحث وعرض الكل</button>
             </div>
         </section>
@@ -2025,8 +2028,15 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                     </div>
  
                     <div class="bg-white rounded-2xl border border-stone-200 shadow-sm overflow-hidden">
-                        <div class="p-4 border-b border-stone-100 flex flex-wrap items-center justify-between gap-2">
-                            <span class="font-black text-stone-900">المنتجات المسجلة</span>
+                        <div class="p-3 border-b border-stone-100 bg-stone-50/70">
+                            <div class="relative">
+                                <i class="fa-solid fa-magnifying-glass absolute right-3 top-1/2 -translate-y-1/2 text-stone-400 text-sm"></i>
+                                <input type="text" id="admin-search-input" oninput="handleAdminSearch(this.value)" placeholder="ابحث في المنتجات المسجلة (الاسم، القسم، الوصف...)" autocomplete="off" spellcheck="false" class="w-full pr-10 pl-10 py-2.5 bg-white border border-stone-200 rounded-xl text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500">
+                                <button type="button" id="admin-search-clear" onclick="clearAdminSearch()" class="hidden absolute left-3 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-600"><i class="fa-solid fa-circle-xmark"></i></button>
+                            </div>
+                            <div id="admin-search-info" class="hidden mt-2 text-xs font-bold text-stone-500"></div>
+                        </div>
+                        \1
                             <div class="flex items-center gap-2 text-xs font-bold">
                                 <span class="bg-blue-50 text-blue-800 border border-blue-200 rounded-lg px-3 py-1.5">العدد الكلي: <span id="admin-total-count-2">…</span> منتج</span>
                                 <button type="button" onclick="refreshTotalCount()" title="تحديث العدد" class="w-8 h-8 rounded-lg bg-stone-100 hover:bg-stone-200 text-stone-600"><i class="fa-solid fa-rotate"></i></button>
@@ -2412,12 +2422,322 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         let lastDbError = null;                // آخر خطأ من قاعدة البيانات
         let localWarned = false;
         const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
-        const searchIndex = new Map();
- 
-        function rebuildIndex() {
-            searchIndex.clear();
-            products.forEach((p) => searchIndex.set(p.id, norm(`${p.name} ${p.description} ${p.category} ${p.subcategory || ''}`)));
+        const searchIndex = new Map();   // (قديم) لم يعد يُستخدم
+        /* ================= محرك البحث الذكي (محلي بالكامل: بدون أي قراءة من السيرفر) =================
+           - توحيد الحروف العربية والأرقام، وإزالة التشكيل والتطويل والتكرار المبالغ فيه
+           - تجذيع خفيف للعربية والإنجليزية (ال التعريف، الجمع، الضمائر)
+           - كلمات مترادفة عربي/إنجليزي/لهجة (ماسكارا = mascara = ماسكرا ...)
+           - تحمّل الأخطاء الإملائية والتبديل (Damerau-Levenshtein)
+           - مطابقة عبر اللغتين للأسماء التجارية (نيفيا = Nivea) عبر "هيكل صوتي"
+           - ترتيب بالأهمية: الاسم > القسم > الوصف، مطابقة كاملة > بداية الكلمة > جزء منها > تقريبية
+           - "هل تقصدين ...؟" عند عدم وجود نتائج */
+        const AR_RE = /[\u0600-\u06FF]/;
+        function normSearch(s) {
+            return String(s ?? '').toLowerCase()
+                .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+                .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x660))
+                .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x6F0))
+                .replace(/[أإآٱ]/g, 'ا').replace(/[ىی]/g, 'ي').replace(/ة/g, 'ه').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي')
+                .replace(/[گک]/g, 'ك').replace(/پ/g, 'ب').replace(/چ/g, 'ج').replace(/ڤ/g, 'ف')
+                .replace(/['’`´]/g, '')
+                .replace(/(.)\1{2,}/gu, '$1')
+                .replace(/(\d)(\p{L})/gu, '$1 $2').replace(/(\p{L})(\d)/gu, '$1 $2')
+                .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
         }
+        function stem(w) {
+            if (/^[a-z0-9]+$/.test(w)) {
+                if (w.length > 4 && w.endsWith('ies')) return w.slice(0, -3) + 'y';
+                if (w.length > 4 && w.endsWith('es')) return w.slice(0, -2);
+                if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) return w.slice(0, -1);
+                return w;
+            }
+            if (!AR_RE.test(w)) return w;
+            let x = w;
+            for (const pre of ['وال', 'بال', 'كال', 'فال', 'لل', 'ال']) {
+                if (x.startsWith(pre) && x.length - pre.length >= 3) { x = x.slice(pre.length); break; }
+            }
+            for (const suf of ['ات', 'ان', 'ين', 'ون', 'ها', 'هم', 'كم', 'نا', 'ه', 'ي']) {
+                if (x.endsWith(suf) && x.length - suf.length >= 3) { x = x.slice(0, -suf.length); break; }
+            }
+            return x;
+        }
+        // هيكل صوتي تقريبي للمقارنة بين الحروف العربية واللاتينية (ماسكارا ↔ mascara، نيفيا ↔ nivea)
+        const AR2L = { 'ا': '', 'ء': '', 'ع': '', 'ح': '', 'ه': '', 'و': '', 'ي': '', 'ب': 'b', 'ت': 't', 'ث': 's', 'ج': 'j', 'خ': 'x', 'د': 'd', 'ذ': 's', 'ر': 'r', 'ز': 's', 'س': 's', 'ش': 'x', 'ص': 's', 'ض': 'd', 'ط': 't', 'ظ': 's', 'غ': 'j', 'ف': 'f', 'ق': 'k', 'ك': 'k', 'ل': 'l', 'م': 'm', 'ن': 'n' };
+        function sk(w) {
+            if (AR_RE.test(w)) return [...w].map((c) => AR2L[c] ?? '').join('').replace(/(.)\1+/g, '$1');
+            return w.replace(/ph/g, 'f').replace(/sh|kh|ch/g, 'x').replace(/th/g, 't').replace(/ck/g, 'k').replace(/gh/g, 'g')
+                .replace(/qu/g, 'k').replace(/c(?=[eiy])/g, 's').replace(/c/g, 'k').replace(/q/g, 'k').replace(/v/g, 'f').replace(/p/g, 'b')
+                .replace(/z/g, 's').replace(/g/g, 'j').replace(/[aeiouyhw]/g, '').replace(/[^a-z0-9]/g, '').replace(/(.)\1+/g, '$1');
+        }
+        function osa(a, b, max) {
+            const al = a.length, bl = b.length;
+            if (a === b) return 0;
+            if (Math.abs(al - bl) > max) return max + 1;
+            let prev2 = null, prev = new Array(bl + 1), cur = new Array(bl + 1);
+            for (let j = 0; j <= bl; j++) prev[j] = j;
+            for (let i = 1; i <= al; i++) {
+                cur[0] = i; let rowMin = i;
+                for (let j = 1; j <= bl; j++) {
+                    const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+                    let v = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost);
+                    if (prev2 && i > 1 && j > 1 && a.charCodeAt(i - 1) === b.charCodeAt(j - 2) && a.charCodeAt(i - 2) === b.charCodeAt(j - 1)) v = Math.min(v, prev2[j - 2] + 1);
+                    cur[j] = v; if (v < rowMin) rowMin = v;
+                }
+                if (rowMin > max) return max + 1;
+                prev2 = prev; prev = cur; cur = new Array(bl + 1);
+            }
+            return prev[bl];
+        }
+
+        // كلمات لا تفيد بالبحث (لهجة عراقية/خليجية + إنجليزي)
+        const STOP = new Set(['من', 'في', 'علي', 'عن', 'مع', 'هل', 'او', 'و', 'ان', 'لي', 'لو', 'ابي', 'ابغي', 'اريد', 'اريده', 'ابيه', 'عندكم', 'عندج', 'عندك', 'شكو', 'شنو', 'ماكو', 'محتاج', 'محتاجه', 'دور', 'ادور', 'ابحث', 'ممكن', 'رجاء', 'لطفا', 'سمحت', 'اللي', 'الي', 'هذا', 'هذه', 'هاي', 'هذي', 'كل', 'جميع', 'for', 'the', 'a', 'an', 'of', 'and', 'with', 'in', 'to', 'on', 'my', 'me', 'i', 'need', 'want', 'looking', 'buy']);
+
+        // مجموعات مترادفات (عربي / إنجليزي / كتابات شائعة)
+        const SYN_GROUPS_RAW = [
+            ['ماسكارا', 'ماسكرا', 'mascara'],
+            ['روج', 'احمر شفاه', 'lipstick', 'lip stick', 'لبستك', 'ليب ستيك'],
+            ['ملمع شفاه', 'جلوس', 'lip gloss', 'gloss', 'جلوز'],
+            ['محدد شفاه', 'قلم شفاه', 'lip liner'],
+            ['كحل', 'ايلاينر', 'اي لاينر', 'eyeliner', 'eye liner', 'قلم عيون'],
+            ['ظلال', 'ظل عيون', 'ايشادو', 'eyeshadow', 'eye shadow', 'شادو', 'باليت', 'palette'],
+            ['كونتور', 'contour', 'كونتورينج'],
+            ['هايلايتر', 'هاي لايتر', 'highlighter', 'هايلايت'],
+            ['بلاشر', 'بلش', 'blush', 'احمر خدود'],
+            ['بودره', 'بودر', 'powder', 'باودر'],
+            ['فاونديشن', 'فونديشن', 'foundation', 'كريم اساس', 'اساس'],
+            ['كونسيلر', 'كونسلر', 'concealer', 'مخفي عيوب'],
+            ['برايمر', 'بريمر', 'primer'],
+            ['مثبت مكياج', 'سيتنج سبراي', 'setting spray', 'فكسر', 'fixer'],
+            ['سيروم', 'سيرم', 'serum'],
+            ['كريم', 'cream', 'كريمات'],
+            ['غسول', 'منظف وجه', 'منظف', 'cleanser', 'face wash', 'facewash', 'واش', 'wash'],
+            ['تونر', 'تونير', 'toner'],
+            ['مرطب', 'ترطيب', 'moisturizer', 'moisturiser', 'مويسترايزر'],
+            ['لوشن', 'lotion', 'مرطب جسم', 'body lotion', 'بودي لوشن'],
+            ['واقي شمس', 'صن سكرين', 'سن سكرين', 'sunscreen', 'sun screen', 'sunblock', 'سن بلوك', 'حمايه من الشمس', 'spf'],
+            ['ماسك', 'قناع', 'mask', 'ماسكات'],
+            ['مقشر', 'تقشير', 'اسكراب', 'scrub', 'exfoliator', 'بيلنج', 'peeling'],
+            ['شامبو', 'شمبو', 'shampoo'],
+            ['بلسم', 'كونديشنر', 'كوندشنر', 'conditioner'],
+            ['زيت', 'اويل', 'oil'],
+            ['عطر', 'عطور', 'برفان', 'برفيوم', 'بيرفيوم', 'perfume', 'parfum', 'fragrance', 'edp', 'edt'],
+            ['بخاخ', 'سبراي', 'سبري', 'spray'],
+            ['معطر جسم', 'بودي ميست', 'body mist', 'body spray'],
+            ['مزيل عرق', 'ديودرنت', 'deodorant', 'deo', 'رول اون', 'roll on'],
+            ['مناكير', 'مانيكير', 'manicure', 'طلاء اظافر', 'نيل بولش', 'nail polish', 'nailpolish', 'اظافر', 'nail'],
+            ['مزيل مناكير', 'اسيتون', 'acetone', 'nail remover'],
+            ['رموش', 'اهداب', 'lashes', 'eyelashes', 'lash'],
+            ['حواجب', 'حاجب', 'eyebrow', 'brow', 'قلم حواجب'],
+            ['فرشاه', 'فرش', 'فراشي', 'براش', 'برش', 'brush', 'brushes'],
+            ['اسفنجه', 'اسفنج', 'sponge', 'بيوتي بلندر', 'beauty blender', 'بلندر', 'blender'],
+            ['مكياج', 'ميكاب', 'ميك اب', 'makeup', 'make up'],
+            ['عنايه', 'care', 'skincare', 'skin care', 'سكن كير', 'سكين كير'],
+            ['بشره', 'skin', 'سكن', 'سكين'],
+            ['شعر', 'hair', 'هير'],
+            ['فيتامين سي', 'vitamin c', 'vit c', 'فيتامين c'],
+            ['نياسيناميد', 'نياسين', 'niacinamide'],
+            ['ريتينول', 'retinol'],
+            ['هيالورونيك', 'hyaluronic', 'هيالورونيك اسيد', 'hyaluronic acid'],
+            ['صابون', 'صابونه', 'soap'],
+            ['شفاه', 'شفه', 'lips', 'lip', 'ليب'],
+            ['عيون', 'عين', 'eyes', 'eye', 'اي'],
+            ['وجه', 'face', 'فيس'],
+            ['جسم', 'body', 'بودي'],
+            ['يدين', 'ايدي', 'يد', 'hand', 'hands', 'هاند'],
+            ['قدم', 'اقدام', 'foot', 'feet'],
+            ['اطفال', 'طفل', 'بيبي', 'baby', 'kids', 'kid'],
+            ['رجالي', 'رجال', 'للرجال', 'men', 'man', 'mens'],
+            ['نسائي', 'نساء', 'للنساء', 'women', 'woman', 'حريمي', 'womens'],
+            ['حبوب', 'حب الشباب', 'اكني', 'acne', 'pimple'],
+            ['تفتيح', 'مفتح', 'whitening', 'brightening', 'تبييض'],
+            ['كريم مرطب', 'moisturizing cream'],
+            ['رموش صناعيه', 'false lashes', 'fake lashes'],
+            ['اساس', 'base'],
+            ['بوكس', 'مجموعه', 'طقم', 'set', 'kit', 'box'],
+        ];
+        const SYN_GROUPS = [], SYN_BY_KEY = new Map();
+        (function buildSyn() {
+            SYN_GROUPS_RAW.forEach((g) => {
+                const variants = g.map((ph) => normSearch(ph).split(' ').filter(Boolean).map(stem)).filter((a) => a.length);
+                const idx = SYN_GROUPS.push(variants) - 1;
+                variants.forEach((v) => { const k = v.join(' '); if (!SYN_BY_KEY.has(k)) SYN_BY_KEY.set(k, idx); });
+            });
+        })();
+        STOP.forEach((w) => { /* مطبّعة أصلاً */ });
+
+        const SIDX = { docs: new Map(), vocab: [], vocabSet: new Set(), vsk: [], display: new Map(), stamp: 0 };
+        const SMEMO = { q: null, stamp: -1, res: null };
+        function buildSearchIndex() {
+            SIDX.docs = new Map(); SIDX.vocabSet = new Set(); SIDX.display = new Map();
+            const add = (words) => words.map((w) => {
+                const st = stem(w);
+                SIDX.vocabSet.add(st);
+                if (!SIDX.display.has(st)) SIDX.display.set(st, w);
+                return st;
+            });
+            const toWords = (t) => normSearch(t).split(' ').filter(Boolean);
+            products.forEach((p) => {
+                if (!p || String(p.id).startsWith('__')) return;
+                const nameW = toWords(p.name);
+                const catW = toWords(`${p.category || ''} ${p.subcategory || ''}`);
+                const descW = toWords(String(p.description || '').slice(0, 700));
+                SIDX.docs.set(p.id, { p, name: add(nameW), cat: add(catW), desc: add(descW), nameStr: nameW.join(' ') });
+            });
+            SIDX.vocab = [...SIDX.vocabSet];
+            SIDX.vsk = SIDX.vocab.map((v) => (/^\d+$/.test(v) ? '' : sk(v)));
+            SIDX.stamp++;
+            SMEMO.res = null;
+        }
+
+        function parseQuery(raw) {
+            const words = normSearch(raw).split(' ').filter(Boolean);
+            let kept = words.filter((w) => !STOP.has(w));
+            if (!kept.length) kept = words;
+            const stems = kept.map(stem);
+            const terms = [];
+            for (let i = 0; i < stems.length;) {
+                let hit = null;
+                for (let n = Math.min(3, stems.length - i); n >= 1 && !hit; n--) {
+                    const key = stems.slice(i, i + n).join(' ');
+                    if (SYN_BY_KEY.has(key)) hit = { n, g: SYN_BY_KEY.get(key) };
+                }
+                if (hit) {
+                    const own = stems.slice(i, i + hit.n);
+                    const ownKey = own.join(' ');
+                    terms.push({ words: kept.slice(i, i + hit.n), syn: true,
+                        variants: [own, ...SYN_GROUPS[hit.g].filter((v) => v.join(' ') !== ownKey).slice(0, 7)] });
+                    i += hit.n;
+                } else {
+                    terms.push({ words: [kept[i]], syn: false, variants: [[stems[i]]] });
+                    i++;
+                }
+            }
+            return { words: kept, stems, terms, norm: kept.join(' ') };
+        }
+
+        // يعطي لكل كلمة من فهرس المنتجات درجة تشابه مع كلمة البحث
+        function scanToken(qs) {
+            const out = new Map();
+            const ql = qs.length, isNum = /^\d+$/.test(qs);
+            const maxd = isNum ? 0 : (ql <= 3 ? 0 : ql <= 5 ? 1 : 2);
+            const qsk = isNum ? '' : sk(qs), qAr = AR_RE.test(qs);
+            const V = SIDX.vocab, K = SIDX.vsk;
+            for (let i = 0; i < V.length; i++) {
+                const v = V[i];
+                let sc = 0;
+                if (v === qs) sc = 10;
+                else if (!isNum) {
+                    if (ql >= 2 && v.startsWith(qs)) sc = 7 - Math.min(2, (v.length - ql) * 0.25);
+                    else if (ql >= 3 && v.includes(qs)) sc = 4;
+                    else if (v.length >= 3 && ql > v.length && qs.startsWith(v)) sc = 3;
+                    else {
+                        if (maxd && Math.abs(v.length - ql) <= maxd) {
+                            const d = osa(v, qs, maxd);
+                            if (d <= maxd) sc = 4.2 - d * 1.2;
+                        }
+                        if (!sc && qsk.length >= 2 && K[i] && AR_RE.test(v) !== qAr) {
+                            if (K[i] === qsk) sc = 3;
+                            else if (qsk.length >= 3 && K[i].startsWith(qsk)) sc = 1.8;
+                        }
+                    }
+                }
+                if (sc) out.set(v, sc);
+            }
+            return out;
+        }
+        function fieldVariantScore(fieldStems, maps) {
+            let sum = 0;
+            for (const m of maps) {
+                let best = 0;
+                for (const t of fieldStems) { const s = m.get(t); if (s > best) best = s; }
+                if (!best) return 0;
+                sum += best;
+            }
+            return sum / maps.length;
+        }
+        const FIELD_W = { name: 3, cat: 2, desc: 1 };
+
+        function runSearch(raw, withHint) {
+            const parsed = parseQuery(raw);
+            const res = { query: raw, results: [], relaxed: false, suggestion: null, terms: parsed.terms.length };
+            if (!parsed.terms.length || !SIDX.docs.size) return res;
+            const tokCache = new Map();
+            const mapOf = (st) => { let m = tokCache.get(st); if (!m) { m = scanToken(st); tokCache.set(st, m); } return m; };
+            const termMaps = parsed.terms.map((t) => t.variants.map((v) => v.map(mapOf)));
+            const full = [], partial = [];
+            SIDX.docs.forEach((d) => {
+                let total = 0, matched = 0, allName = true;
+                for (let ti = 0; ti < termMaps.length; ti++) {
+                    const vm = termMaps[ti];
+                    let top = 0, sum = 0, nameHit = false;
+                    for (const f of ['name', 'cat', 'desc']) {
+                        let best = 0;
+                        for (let vi = 0; vi < vm.length; vi++) {
+                            const s = fieldVariantScore(d[f], vm[vi]) * (vi === 0 ? 1 : 0.9);
+                            if (s > best) best = s;
+                        }
+                        if (best) {
+                            const w = best * FIELD_W[f];
+                            if (f === 'name') nameHit = true;
+                            sum += w; if (w > top) top = w;
+                        }
+                    }
+                    if (top) { matched++; total += top + 0.25 * (sum - top); if (!nameHit) allName = false; }
+                }
+                if (!matched) return;
+                if (matched === termMaps.length) {
+                    if (d.nameStr.includes(parsed.norm)) total += 12;
+                    if (d.nameStr.startsWith(parsed.norm)) total += 6;
+                    if (allName) total += 4;
+                    full.push({ p: d.p, s: total });
+                } else if (matched * 2 >= termMaps.length) {
+                    partial.push({ p: d.p, s: total, m: matched });
+                }
+            });
+            if (full.length) {
+                full.sort((a, b) => b.s - a.s);
+                res.results = full.map((x) => x.p);
+            } else if (partial.length) {
+                partial.sort((a, b) => b.m - a.m || b.s - a.s);
+                res.results = partial.map((x) => x.p);
+                res.relaxed = true;
+            }
+            if (withHint && (!res.results.length || res.relaxed)) {
+                const sug = didYouMean(parsed);
+                if (sug && normSearch(sug) !== parsed.norm) {
+                    const test = runSearch(sug, false);
+                    if (test.results.length && (!res.results.length || !test.relaxed)) res.suggestion = sug;
+                }
+            }
+            return res;
+        }
+        function didYouMean(parsed) {
+            let changed = false;
+            const out = parsed.terms.map((t) => {
+                if (t.syn) return t.words.join(' ');
+                const st = t.variants[0][0];
+                if (SIDX.vocabSet.has(st) || /^\d+$/.test(st)) return t.words[0];
+                const ql = st.length, maxd = ql <= 3 ? 1 : ql <= 5 ? 2 : 3;
+                let best = null, bd = 99;
+                for (const v of SIDX.vocab) {
+                    if (Math.abs(v.length - ql) > maxd) continue;
+                    const d = osa(v, st, maxd);
+                    if (d < bd) { bd = d; best = v; }
+                }
+                if (best && bd <= maxd) { changed = true; return SIDX.display.get(best) || best; }
+                return t.words[0];
+            });
+            return changed ? out.join(' ') : null;
+        }
+        function smartSearch(raw) {
+            const q = String(raw || '');
+            if (SMEMO.res && SMEMO.q === q && SMEMO.stamp === SIDX.stamp) return SMEMO.res;
+            const res = runSearch(q, true);
+            SMEMO.q = q; SMEMO.stamp = SIDX.stamp; SMEMO.res = res;
+            return res;
+        }
+
+        function rebuildIndex() { buildSearchIndex(); }
         rebuildIndex();
  
         /* ================= مساعدات الخصم ================= */
@@ -2616,12 +2936,10 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                 return;
             }
 
-            // الفلترة محلية على كل المنتجات المحمّلة: "الكل" يعرض كل المنتجات، والأقسام والبحث بنفس الطريقة
-            let filtered = currentFeedList();
-            const q = norm(searchQuery.trim());
-            if (q) {
-                filtered = filtered.filter((p) => (searchIndex.get(p.id) || '').includes(q));
-            }
+            // البحث الذكي يشمل كل الأقسام؛ وبدون بحث نعرض القسم المختار (و"الكل" يعرض كل المنتجات)
+            const q = normSearch(searchQuery);
+            const sMeta = q ? smartSearch(searchQuery) : null;
+            let filtered = sMeta ? sMeta.results : currentFeedList();
 
             // تغيير التصنيف/البحث يرجّع العرض لأول دفعة، أما تحديثات الخصم والكمية فتحافظ على ما هو ظاهر
             const filterKey = `${currentSelectedCategory}|${currentSubcategory}|${q}`;
@@ -2630,6 +2948,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
 
             const waiting = !allLoaded && !loadFailed && !isOfflineMode;   // ما زال الجلب جارياً
             if (waiting && !filtered.length) {
+                updateSearchMeta(null);
                 renderedHtml = [];
                 grid.innerHTML = Array.from({ length: 8 }, productSkeleton).join('');
                 noProducts.classList.add('hidden');
@@ -2640,6 +2959,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             const failed = loadFailed && !allLoaded && !filtered.length;
             noProducts.classList.toggle('hidden', filtered.length > 0 || failed);
             if (errBox) errBox.classList.toggle('hidden', !failed);
+            updateSearchMeta(failed ? null : sMeta);
 
             const limit = ('IntersectionObserver' in window ? visibleCount : filtered.length);
             const visibleProducts = filtered.slice(0, limit);
@@ -2813,18 +3133,150 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         }
 
         /* ================= البحث والتنقل ================= */
-        let searchTimer;
+        let searchTimer, searchDymText = '', sgItems = [], sgIndex = -1;
+        const recentList = () => (Array.isArray(cache.recentSearches) ? cache.recentSearches : []);
+        function saveRecent(t) {
+            t = String(t || '').trim();
+            if (t.length < 2) return;
+            const k = normSearch(t);
+            persist('recentSearches', [t, ...recentList().filter((x) => normSearch(x) !== k)].slice(0, 6));
+        }
+        function clearRecents() { persist('recentSearches', []); closeSuggest(); }
+        function closeSuggest() {
+            const b = $('search-suggest');
+            if (b) { b.classList.add('hidden'); b.innerHTML = ''; }
+            sgIndex = -1; sgItems = [];
+        }
+        function highlightSuggest() {
+            document.querySelectorAll('#search-suggest [data-sg]').forEach((el) => el.classList.toggle('bg-blue-50', Number(el.dataset.sg) === sgIndex));
+        }
+        // قائمة الاقتراحات: أحدث عمليات البحث عند التركيز، ومنتجات مقترحة + "هل تقصدين" أثناء الكتابة
+        function renderSuggest() {
+            const box = $('search-suggest');
+            if (!box) return;
+            const input = $('main-search-input');
+            const q = normSearch(searchQuery);
+            sgItems = []; sgIndex = -1;
+            let html = '';
+            const rowQ = (i, icon, text, label) => `<button type="button" data-sg="${i}" onmousedown="pickSuggest(${i},event)" class="w-full flex items-center gap-3 px-4 py-2.5 text-right hover:bg-blue-50 transition-colors"><i class="fa-solid ${icon} text-blue-500 text-sm w-5 text-center"></i><span class="text-sm font-bold text-stone-700 truncate">${label}</span></button>`;
+            if (!q) {
+                const rec = recentList();
+                if (!rec.length || document.activeElement !== input) { closeSuggest(); return; }
+                html += '<div class="flex items-center justify-between px-4 pt-3 pb-1 text-[11px] font-bold text-stone-400"><span>عمليات بحث سابقة</span><button type="button" onmousedown="event.preventDefault();clearRecents()" class="text-blue-600">مسح</button></div>';
+                rec.forEach((t) => { sgItems.push({ type: 'q', text: t }); html += rowQ(sgItems.length - 1, 'fa-clock-rotate-left', '', esc(t)); });
+            } else {
+                const meta = smartSearch(searchQuery);
+                if (meta.suggestion && (!meta.results.length || meta.relaxed)) {
+                    sgItems.push({ type: 'q', text: meta.suggestion });
+                    html += rowQ(sgItems.length - 1, 'fa-wand-magic-sparkles', '', 'هل تقصدين «' + esc(meta.suggestion) + '»؟');
+                }
+                meta.results.slice(0, 5).forEach((p) => {
+                    sgItems.push({ type: 'p', id: p.id, p });
+                    const img = cldUrl((getImages(p)[0]) || p.image || svgFallback, 100);
+                    html += `<button type="button" data-sg="${sgItems.length - 1}" onmousedown="pickSuggest(${sgItems.length - 1},event)" class="w-full flex items-center gap-3 px-3 py-2 text-right hover:bg-blue-50 transition-colors"><img src="${esc(img)}" width="40" height="40" alt="" class="w-10 h-10 rounded-lg object-contain bg-stone-100 shrink-0" onerror="imgErr(this,'prod')"><span class="min-w-0 flex-1"><span class="block text-sm font-bold text-stone-800 truncate">${esc(p.name)}</span><span class="block text-[11px] text-stone-400 truncate">${esc(p.category || '')}</span></span></button>`;
+                });
+                if (meta.results.length) {
+                    sgItems.push({ type: 'q', text: searchQuery.trim() });
+                    html += '<div class="border-t border-stone-100"></div>' + rowQ(sgItems.length - 1, 'fa-magnifying-glass', '', 'عرض كل النتائج لـ «' + esc(searchQuery.trim()) + '»');
+                }
+            }
+            if (!sgItems.length) { closeSuggest(); return; }
+            box.innerHTML = html;
+            box.classList.remove('hidden');
+        }
+        function setSearchValue(text) {
+            $('main-search-input').value = text;
+            searchQuery = text;
+            $('clear-search-btn').classList.toggle('hidden', !text);
+        }
+        function pickSuggest(i, ev) {
+            if (ev) ev.preventDefault();
+            const it = sgItems[i];
+            if (!it) return;
+            if (it.type === 'p') {
+                saveRecent(searchQuery.trim() || it.p.name);
+                closeSuggest();
+                $('main-search-input').blur();
+                openProductDetails(it.id);
+            } else {
+                setSearchValue(it.text);
+                commitSearch();
+            }
+        }
+        function scrollToResults() {
+            const g = $('products-grid');
+            if (!g) return;
+            const top = g.getBoundingClientRect().top;
+            if (top > 260 || top < 0) window.scrollTo({ top: Math.max(0, top + window.scrollY - 150), behavior: 'smooth' });
+        }
+        // تأكيد البحث (Enter أو اختيار اقتراح): عرض النتائج فوراً
+        function commitSearch() {
+            clearTimeout(searchTimer);
+            closeSuggest();
+            renderProducts();
+            const q = normSearch(searchQuery);
+            if (q) {
+                if (smartSearch(searchQuery).results.length) saveRecent(searchQuery.trim());
+                $('main-search-input').blur();
+                scrollToResults();
+            }
+        }
+        function onSearchKey(e) {
+            const rows = document.querySelectorAll('#search-suggest [data-sg]');
+            if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                if (!rows.length) return;
+                e.preventDefault();
+                if (e.key === 'ArrowDown') sgIndex = (sgIndex + 1) % rows.length;
+                else sgIndex = sgIndex <= 0 ? rows.length - 1 : sgIndex - 1;
+                highlightSuggest();
+            } else if (e.key === 'Enter') {
+                e.preventDefault();
+                if (sgIndex >= 0 && sgItems[sgIndex]) pickSuggest(sgIndex); else commitSearch();
+            } else if (e.key === 'Escape') {
+                closeSuggest();
+            }
+        }
+        function updateSearchMeta(meta) {
+            const box = $('search-meta'), dym = $('search-dym'), dbtn = $('search-dym-btn');
+            searchDymText = (meta && meta.suggestion) ? meta.suggestion : '';
+            if (box) {
+                if (!meta || !meta.results.length) { box.classList.add('hidden'); box.innerHTML = ''; }
+                else {
+                    let h = 'نتائج البحث عن «' + esc(searchQuery.trim()) + '»';
+                    if (meta.relaxed) h += ' <span class="text-stone-500 font-medium">— نتائج قريبة (لا يوجد تطابق كامل)</span>';
+                    if (meta.relaxed && searchDymText) h += ' <button type="button" onclick="applyDym()" class="text-blue-700 underline font-black">هل تقصدين «' + esc(searchDymText) + '»؟</button>';
+                    box.innerHTML = h;
+                    box.classList.remove('hidden');
+                }
+            }
+            if (dym) {
+                dym.classList.toggle('hidden', !(meta && !meta.results.length && searchDymText));
+                if (dbtn) dbtn.textContent = searchDymText;
+            }
+        }
+        function applyDym() { if (!searchDymText) return; setSearchValue(searchDymText); commitSearch(); }
+        // عند اختيار قسم/قسم فرعي نلغي البحث (البحث يشمل كل الأقسام)
+        function resetSearchSilently() {
+            if (!searchQuery) return;
+            $('main-search-input').value = '';
+            searchQuery = '';
+            $('clear-search-btn').classList.add('hidden');
+            clearTimeout(searchTimer);
+            closeSuggest();
+        }
         function handleSearch(val) {
             searchQuery = val;
             $('clear-search-btn').classList.toggle('hidden', val.length === 0);
+            renderSuggest();
             clearTimeout(searchTimer);
-            searchTimer = setTimeout(renderProducts, 400);   // تأخير بسيط حتى ما نعيد الرسم مع كل حرف
+            searchTimer = setTimeout(renderProducts, 180);
         }
         function clearSearch() {
             $('main-search-input').value = '';
             searchQuery = '';
             $('clear-search-btn').classList.add('hidden');
             clearTimeout(searchTimer);
+            closeSuggest();
             renderProducts();
         }
         function goToHome() {
@@ -2835,6 +3287,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
             renderSubcategories();
         }
         function selectCategory(name) {
+            resetSearchSilently();
             currentSelectedCategory = name;
             currentSubcategory = 'الكل';
             updateCategoryActive();
@@ -2850,6 +3303,7 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         $('subcats-container').addEventListener('click', (e) => {
             const b = e.target.closest('[data-sub]');
             if (!b) return;
+            resetSearchSilently();
             currentSubcategory = b.dataset.sub;
             $('subcats-container').querySelectorAll('.sub-btn').forEach((x) => x.classList.toggle('active', x.dataset.sub === currentSubcategory));
             try { b.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' }); } catch (err) {}
@@ -3458,13 +3912,46 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
         // جداول الإدارة تنرسم فقط وقت تكون اللوحة مفتوحة (قبل كانت تنرسم مع كل ضغطة/بحث)
         const ADMIN_PAGE = 5;          // عدد المنتجات المعروضة بالجدول كل مرة
         let adminShown = ADMIN_PAGE;
+        let adminQuery = '', adminSearchTimer, adminDymText = '';
+        function handleAdminSearch(v) {
+            adminQuery = v;
+            $('admin-search-clear').classList.toggle('hidden', !v);
+            clearTimeout(adminSearchTimer);
+            adminSearchTimer = setTimeout(renderAdminTables, 150);
+        }
+        function clearAdminSearch() {
+            adminQuery = '';
+            $('admin-search-input').value = '';
+            $('admin-search-clear').classList.add('hidden');
+            renderAdminTables();
+        }
+        function applyAdminDym() {
+            if (!adminDymText) return;
+            adminQuery = adminDymText;
+            $('admin-search-input').value = adminDymText;
+            $('admin-search-clear').classList.remove('hidden');
+            renderAdminTables();
+        }
+        function updateAdminSearchInfo(meta) {
+            const box = $('admin-search-info');
+            if (!box) return;
+            adminDymText = (meta && meta.suggestion) ? meta.suggestion : '';
+            if (!meta) { box.classList.add('hidden'); return; }
+            let h = meta.results.length ? (meta.results.length.toLocaleString('en-US') + ' نتيجة' + (meta.relaxed ? ' (قريبة من بحثك)' : '')) : 'لا توجد نتائج';
+            if (adminDymText) h += ' — <button type="button" onclick="applyAdminDym()" class="text-blue-700 underline font-black">هل تقصد «' + esc(adminDymText) + '»؟</button>';
+            box.innerHTML = h;
+            box.classList.remove('hidden');
+        }
         function renderAdminTables() {
             if (!adminOpen) return;
             renderTotalCount();
-            const allSorted = sortNewest(products);
+            const aq = normSearch(adminQuery);
+            const adminMeta = aq ? smartSearch(adminQuery) : null;
+            const allSorted = aq ? adminMeta.results : sortNewest(products);
             const moreBtn = $('admin-more-btn');
-            if (moreBtn) moreBtn.classList.toggle('hidden', adminShown >= allSorted.length && allLoaded);
-            $('admin-products-table').innerHTML = allSorted.slice(0, adminShown).map((p) => {
+            if (moreBtn) moreBtn.classList.toggle('hidden', !!aq || (adminShown >= allSorted.length && allLoaded));
+            updateAdminSearchInfo(adminMeta);
+            $('admin-products-table').innerHTML = (allSorted.slice(0, aq ? allSorted.length : adminShown).map((p) => {
                 const st = getStock(p);
                 const stClass = st !== null && st <= 5 ? 'text-red-600 font-bold' : 'text-stone-400';
                 return `
@@ -3478,8 +3965,8 @@ body [class~="hover:bg-stone-800"]:hover, body [class~="hover:bg-stone-700"]:hov
                         <button type="button" onclick="deleteProduct('${esc(p.id)}')" class="text-red-500 mx-1 p-2"><i class="fa-solid fa-trash"></i></button>
                     </td>
                 </tr>`;
-            }).join('');
- 
+            }).join('') || (aq ? '<tr><td colspan="5" class="p-6 text-center text-stone-400 text-sm font-bold">لا توجد منتجات مطابقة لبحثك</td></tr>' : ''));
+
             const sortedCats = sortCategories(categories).filter((c) => c.name !== 'الكل');
             $('admin-categories-table').innerHTML = sortedCats.map((c, idx) => `
                 <tr>
